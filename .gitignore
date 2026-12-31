@@ -1,0 +1,11 @@
+config.yaml
+output/
+.DS_Store
+.claude/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/

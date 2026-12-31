@@ -1,0 +1,33 @@
+# mygitlab-log 配置示例
+# 复制为 config.yaml 并填入实际值
+
+gitlab:
+  url: https://gitlab.internal.company.com
+  private_token: glpat-xxxxxxxxxxxxxx
+
+# 要监控的特定项目（namespace/project-name）
+projects:
+  - backend/api-service
+  - frontend/web-app
+
+# 或指定 GitLab Group（会包含组下所有项目，含子组）
+groups:
+  - engineering
+  - infrastructure/cloud
+
+output:
+  directory: ./output
+
+# 默认数据源: commits（提交）或 activity（活动事件）
+data_source: commits
+# 活动事件范围: own（仅自己）或 all（全部）
+event_scope: own
+# 要排除的项目
+excluded_projects: []
+# 是否过滤合并提交
+exclude_merge_commits: true
+
+# 默认分组方式
+default_grouping: author_then_project
+# 默认回溯天数
+default_days_back: 7

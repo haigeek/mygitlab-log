@@ -1,0 +1,19 @@
+[project]
+name = "mygitlab-log"
+version = "0.1.0"
+description = "GitLab work summary generator - fetch commits and generate Markdown reports"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "python-gitlab>=4.0,<9",
+    "questionary>=2.0",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+    "python-dateutil>=2.8",
+]
+
+[project.scripts]
+mygitlab-log = "mygitlab_log.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mygitlab_log*"]
