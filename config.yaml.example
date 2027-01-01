@@ -6,6 +6,7 @@ gitlab:
   private_token: glpat-xxxxxxxxxxxxxx
 
 # 要监控的特定项目（namespace/project-name）
+# projects 和 groups 都留空时，默认抓取当前 token 可见的全部项目
 projects:
   - backend/api-service
   - frontend/web-app
@@ -26,6 +27,8 @@ event_scope: own
 excluded_projects: []
 # 是否过滤合并提交
 exclude_merge_commits: true
+# 只保留当前 token 对应用户自己的提交（按邮箱/名字匹配）
+only_my_commits: false
 
 # 默认分组方式
 default_grouping: author_then_project

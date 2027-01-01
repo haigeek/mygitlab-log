@@ -53,6 +53,8 @@ class GitLabConfig:
     event_scope: str = "own"
     excluded_projects: list[str] = field(default_factory=list)
     exclude_merge_commits: bool = True
+    # 只保留当前 token 对应用户自己的提交
+    only_my_commits: bool = False
 
     def __post_init__(self) -> None:
         """Sanitize paths on construction."""

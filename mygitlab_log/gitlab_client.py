@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from datetime import datetime
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 import gitlab
 from rich.progress import Progress, TaskID
@@ -22,12 +23,33 @@ class GitLabFetcher:
 
     def __init__(self, config: GitLabConfig) -> None:
         self.config = config
+        # 去掉结尾斜杠，保证后续拼接链接时格式统一
+        self.base_url = config.url.rstrip("/")
         self.gl = gitlab.Gitlab(
-            config.url,
+            self.base_url,
             config.private_token,
             ssl_verify=True,
             per_page=100,
+            # GitLab 返回的 base_url 可能是内网 IP，保持配置中的对外地址
+            # 可避免分页链接指向内网地址导致的请求失败
+            keep_base_url=True,
         )
+
+    def _normalize_url(self, url: str) -> str:
+        """把 GitLab 返回的链接改写为配置中的对外地址。
+
+        服务端返回的 web_url 可能指向内网 IP（如 192.168.x.x），
+        这里统一替换成 config.yaml 里配置的 GitLab 地址。
+        """
+        if not url:
+            return url
+        parsed = urlsplit(url)
+        base = urlsplit(self.base_url)
+        path = parsed.path
+        # 配置了子路径前缀（如 http://host/gitlab）时补上前缀
+        if base.path and not path.startswith(base.path):
+            path = base.path.rstrip("/") + path
+        return urlunsplit((base.scheme, base.netloc, path, parsed.query, parsed.fragment))
 
     def validate_connection(self) -> Optional[str]:
         """Verify that the GitLab URL and token are valid.
@@ -43,6 +65,30 @@ class GitLabFetcher:
             return f"Cannot connect to {self.config.url}: {e}"
         except Exception as e:
             return f"Connection error: {e}"
+
+    def get_current_user_identity(self) -> tuple[set[str], set[str]]:
+        """返回当前 token 对应用户的（邮箱集合，名字集合），用于按作者过滤提交。
+
+        邮箱优先（git 提交里的 author_email 最准确），名字作为兜底。
+        所有值统一转小写方便比较。
+        """
+        emails: set[str] = set()
+        names: set[str] = set()
+        try:
+            # gl.user 只有在 auth() 后才会填充具体字段
+            self.gl.auth()
+            user = self.gl.user
+            for attr in ("email", "commit_email", "public_email"):
+                value = getattr(user, attr, None)
+                if value:
+                    emails.add(str(value).lower())
+            for attr in ("name", "username"):
+                value = getattr(user, attr, None)
+                if value:
+                    names.add(str(value).lower())
+        except Exception as e:
+            print(f"  [yellow]Cannot resolve current user identity: {e}[/]")
+        return emails, names
 
     def _resolve_project(self, path: str) -> Optional[gitlab.v4.objects.Project]:
         """Resolve a project path like 'group/project' to a Project object."""
@@ -116,12 +162,32 @@ class GitLabFetcher:
             print(f"  [yellow]Error listing projects in group '{group_path}': {e}. Skipping.[/]")
             return []
 
+    def list_all_projects(self) -> list[gitlab.v4.objects.Project]:
+        """列出当前 token 可见的全部项目。
+
+        未在 config.yaml 里配置任何 projects/groups 时，默认抓取全部可见项目。
+        """
+        try:
+            raw = self.gl.projects.list(
+                all=True, per_page=100, order_by="path", sort="asc"
+            )
+        except Exception as e:
+            print(f"  [yellow]Error listing accessible projects: {e}[/]")
+            return []
+        return list(raw)  # type: ignore[arg-type]
+
     def resolve_projects(
         self,
         project_paths: list[str],
         group_paths: list[str],
     ) -> list[gitlab.v4.objects.Project]:
-        """Resolve all target paths to a flat list of Project objects."""
+        """Resolve all target paths to a flat list of Project objects.
+
+        projects 和 groups 都为空时，返回当前 token 可见的全部项目。
+        """
+        if not project_paths and not group_paths:
+            return self.list_all_projects()
+
         projects: list[gitlab.v4.objects.Project] = []
 
         for path in project_paths:
@@ -178,7 +244,7 @@ class GitLabFetcher:
                     committed_at=committed_at,
                     project_name=project.path_with_namespace,
                     project_id=project.id,
-                    web_url=rc.web_url,
+                    web_url=self._normalize_url(rc.web_url),
                 )
             )
 

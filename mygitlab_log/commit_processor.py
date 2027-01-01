@@ -27,6 +27,25 @@ class CommitProcessor:
         ]
 
     @staticmethod
+    def filter_by_author(
+        commits: list[CommitInfo],
+        emails: set[str],
+        names: set[str],
+    ) -> list[CommitInfo]:
+        """只保留指定作者的提交。
+
+        优先用 author_email 匹配，匹配不到再用 author_name 兜底。
+        两者都为空时不会误匹配。
+        """
+        result: list[CommitInfo] = []
+        for c in commits:
+            email = (c.author_email or "").lower()
+            name = (c.author_name or "").lower()
+            if (email and email in emails) or (name and name in names):
+                result.append(c)
+        return result
+
+    @staticmethod
     def classify_commit(title: str) -> str:
         """Detect conventional commit type prefix.
 

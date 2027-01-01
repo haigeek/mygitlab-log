@@ -18,9 +18,11 @@ from mygitlab_log import __version__
 
 from mygitlab_log.commit_processor import CommitProcessor, EventProcessor
 from mygitlab_log.config import (
+    ConfigError,
     find_config,
     interactive_setup,
     load,
+    save as save_config,
     update_interactive,
 )
 from mygitlab_log.gitlab_client import GitLabFetcher
@@ -89,17 +91,29 @@ def handle_configuration() -> ConfigurationMode:
                 "Configuration:",
                 choices=[
                     "Use as-is (skip prompts)",
-                    "Reconfigure (modify settings)",
+                    "Edit settings (keep existing values)",
                 ],
                 default="Use as-is (skip prompts)",
             ))
-            if choice == "Use as-is (skip prompts)":
+            if choice != "Edit settings (keep existing values)":
                 return config, config_path, True
-            # Reconfigure: pre-fill prompts from config below
+            # 已有配置：只修改选中的字段，不重走完整配置向导
+            config = update_interactive(config)
+            save_config(config, config_path)
+            console.print(f"  ✓ Config updated: {config_path}")
+            return config, config_path, False
 
-    if config_path and config:
-        # Reconfigure with existing config defaults
-        return config, config_path, False
+        # 配置文件存在但解析失败：不静默重开向导，由用户选择
+        choice = safe_ask(questionary.select(
+            "Existing config cannot be used:",
+            choices=[
+                "Exit and fix the file manually",
+                "Start fresh setup (overwrite config.yaml)",
+            ],
+            default="Exit and fix the file manually",
+        ))
+        if choice != "Start fresh setup (overwrite config.yaml)":
+            raise ConfigError(f"Cannot load {config_path}. Please fix the file and retry.")
 
     # No config → fresh interactive setup
     save_path = Path.cwd() / "config.yaml"
@@ -411,6 +425,9 @@ def main() -> None:
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrupted by user. Exiting.[/]")
         sys.exit(1)
+    except ConfigError as exc:
+        console.print(f"\n[red]Configuration error:[/] {exc}")
+        sys.exit(1)
     except Exception as exc:
         console.print(f"\n[red]Unexpected error:[/] {exc}")
         sys.exit(1)
@@ -431,6 +448,9 @@ def _main() -> None:
         console.print(f"[red]Connection error:[/] {err}")
         if safe_ask(questionary.confirm("Would you like to update the configuration?", default=True)):
             config = update_interactive(config)
+            if config_path:
+                save_config(config, config_path)
+                console.print(f"  ✓ Config saved to {config_path}")
             fetcher = GitLabFetcher(config)
             err = fetcher.validate_connection()
             if err:
@@ -497,15 +517,10 @@ def _main() -> None:
     else:
         # 6b. Resolve repositories
         console.print("\n[bold]Step 6: Resolve Repositories[/]")
-        if config.groups or config.projects:
-            project_paths, group_paths = config.projects, config.groups
-        else:
-            console.print("[yellow]  No projects configured. Please specify targets.[/]")
-            project_paths, group_paths = interactive_setup_targets()
-
+        # 未配置 projects/groups 时默认使用当前 token 可见的全部项目
+        project_paths, group_paths = config.projects, config.groups
         if not project_paths and not group_paths:
-            console.print("[red]No targets configured. Exiting.[/]")
-            sys.exit(1)
+            console.print("[dim]  No projects configured — scanning all accessible projects.[/]")
 
         # 7. Fetch
         console.print("\n[bold]Step 7: Fetching Commits[/]")
@@ -521,6 +536,21 @@ def _main() -> None:
                 sys.exit(0)
 
         console.print(f"\n  Fetched [green]{len(all_items)}[/] commit(s) total.")
+
+        # 仅保留本人的提交（config.yaml: only_my_commits: true）
+        if config.only_my_commits:
+            emails, names = fetcher.get_current_user_identity()
+            if not emails and not names:
+                console.print("[yellow]  Cannot identify current user — skipping own-commit filter.[/]")
+            else:
+                before = len(all_items)
+                all_items = CommitProcessor.filter_by_author(all_items, emails, names)
+                console.print(
+                    f"  Kept [green]{len(all_items)}[/] of {before} commit(s) authored by you."
+                )
+                if not all_items:
+                    console.print("[yellow]No commits authored by you in this time range. Exiting.[/]")
+                    sys.exit(0)
 
         # Optional: filter merge commits
         if safe_ask(questionary.confirm("Exclude merge commits?", default=True)):
@@ -592,32 +622,8 @@ def _main() -> None:
         if data_source == DataSource.ACTIVITY:
             config.event_scope = event_scope
         config.excluded_projects = excluded_projects
-        from mygitlab_log.config import save as save_config
-
         save_config(config, config_path)
         console.print(f"[green]  ✓ Settings saved to {config_path}[/]")
-
-
-def interactive_setup_targets() -> tuple[list[str], list[str]]:
-    """Quick inline target setup when no targets are configured."""
-    mode = safe_ask(questionary.select(
-        "How do you want to specify targets?",
-        choices=["Specific projects", "GitLab groups"],
-    ))
-
-    projects: list[str] = []
-    groups: list[str] = []
-
-    if mode == "Specific projects":
-        text = safe_ask(questionary.text("Enter project paths (comma-separated):"))
-        if text:
-            projects = [p.strip().rstrip(";,") for p in text.split(",") if p.strip()]
-    else:
-        text = safe_ask(questionary.text("Enter group paths (comma-separated):"))
-        if text:
-            groups = [g.strip().rstrip(";,") for g in text.split(",") if g.strip()]
-
-    return projects, groups
 
 
 if __name__ == "__main__":

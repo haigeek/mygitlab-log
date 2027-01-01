@@ -111,6 +111,7 @@ def load(path: Path) -> GitLabConfig:
     event_scope = str(data.get("event_scope", "own"))
     excluded_projects = data.get("excluded_projects") or []
     exclude_merge_commits = bool(data.get("exclude_merge_commits", True))
+    only_my_commits = bool(data.get("only_my_commits", False))
 
     return GitLabConfig(
         url=url,
@@ -124,6 +125,7 @@ def load(path: Path) -> GitLabConfig:
         event_scope=event_scope,
         excluded_projects=excluded_projects,
         exclude_merge_commits=exclude_merge_commits,
+        only_my_commits=only_my_commits,
     )
 
 
@@ -145,6 +147,7 @@ def save(config: GitLabConfig, path: Path) -> None:
         "event_scope": config.event_scope,
         "excluded_projects": config.excluded_projects,
         "exclude_merge_commits": config.exclude_merge_commits,
+        "only_my_commits": config.only_my_commits,
     }
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -200,12 +203,18 @@ def interactive_setup(save_path: Optional[Path] = None) -> GitLabConfig:
         default="./output",
     ))
 
+    only_my_commits = bool(safe_ask(questionary.confirm(
+        "Only include your own commits in reports?",
+        default=True,
+    )))
+
     config = GitLabConfig(
         url=url,
         private_token=token,
         projects=projects,
         groups=groups,
         output_dir=output_dir,
+        only_my_commits=only_my_commits,
     )
 
     if save_path:
@@ -217,21 +226,113 @@ def interactive_setup(save_path: Optional[Path] = None) -> GitLabConfig:
 
 
 def update_interactive(config: GitLabConfig) -> GitLabConfig:
-    """Allow interactive editing of an existing config. Returns updated config."""
-    url = safe_ask(questionary.text("GitLab URL:", default=config.url))
-    token = safe_ask(questionary.password(
-        "Private Token (leave empty to keep current):",
-    ))
+    """在已有配置基础上修改部分字段，未选中的字段原样保留。
 
-    return GitLabConfig(
-        url=url,
-        private_token=token if token else config.private_token,
-        projects=config.projects,
-        groups=config.groups,
-        output_dir=config.output_dir,
-        default_grouping=config.default_grouping,
-        default_days_back=config.default_days_back,
-    )
+    不会重新走完整的配置向导，也不会丢掉已有配置中的其他设置。
+    """
+    selected_fields = safe_ask(questionary.checkbox(
+        "Which settings do you want to edit? (space to toggle, enter to confirm)",
+        choices=[
+            questionary.Choice("GitLab URL", value="url"),
+            questionary.Choice("Private Token", value="token"),
+            questionary.Choice("Projects", value="projects"),
+            questionary.Choice("Groups", value="groups"),
+            questionary.Choice("Output directory", value="output"),
+            questionary.Choice("Default grouping", value="grouping"),
+            questionary.Choice("Default days back", value="days"),
+            questionary.Choice("Only my commits", value="only_mine"),
+        ],
+    ))
+    selected = set(selected_fields or [])
+
+    # 先拷贝现有配置的所有字段，保证未修改的项不丢失
+    values: dict = {
+        "url": config.url,
+        "private_token": config.private_token,
+        "projects": list(config.projects),
+        "groups": list(config.groups),
+        "output_dir": config.output_dir,
+        "default_grouping": config.default_grouping,
+        "default_days_back": config.default_days_back,
+        "data_source": config.data_source,
+        "event_scope": config.event_scope,
+        "excluded_projects": list(config.excluded_projects),
+        "exclude_merge_commits": config.exclude_merge_commits,
+        "only_my_commits": config.only_my_commits,
+    }
+
+    if "url" in selected:
+        url = safe_ask(questionary.text(
+            "GitLab URL:",
+            default=config.url,
+            validate=_validate_url,
+        ))
+        if url:
+            values["url"] = url
+
+    if "token" in selected:
+        token = safe_ask(questionary.password(
+            "Private Token (leave empty to keep current):",
+        ))
+        if token:
+            values["private_token"] = token
+
+    if "projects" in selected:
+        projects_str = safe_ask(questionary.text(
+            "Project paths (comma-separated, empty = all accessible projects):",
+            default=", ".join(config.projects),
+        ))
+        if projects_str is not None:
+            values["projects"] = [
+                p.strip().rstrip(";,") for p in projects_str.split(",") if p.strip()
+            ]
+
+    if "groups" in selected:
+        groups_str = safe_ask(questionary.text(
+            "Group paths (comma-separated, empty = none):",
+            default=", ".join(config.groups),
+        ))
+        if groups_str is not None:
+            values["groups"] = [
+                g.strip().rstrip(";,") for g in groups_str.split(",") if g.strip()
+            ]
+
+    if "output" in selected:
+        output_dir = safe_ask(questionary.text(
+            "Output directory for reports:",
+            default=config.output_dir,
+        ))
+        if output_dir:
+            values["output_dir"] = output_dir
+
+    if "grouping" in selected:
+        methods = list(GroupingMethod)
+        choice = safe_ask(questionary.select(
+            "Default grouping:",
+            choices=[m.display_name() for m in methods],
+            default=config.default_grouping.display_name(),
+        ))
+        for m in methods:
+            if m.display_name() == choice:
+                values["default_grouping"] = m
+
+    if "days" in selected:
+        days = safe_ask(questionary.text(
+            "Default days back:",
+            default=str(config.default_days_back),
+        ))
+        try:
+            values["default_days_back"] = max(1, int(str(days).strip()))
+        except (TypeError, ValueError):
+            pass
+
+    if "only_mine" in selected:
+        values["only_my_commits"] = bool(safe_ask(questionary.confirm(
+            "Only include your own commits in reports?",
+            default=config.only_my_commits,
+        )))
+
+    return GitLabConfig(**values)
 
 
 def select_targets(config: GitLabConfig) -> tuple[list[str], list[str]]:
